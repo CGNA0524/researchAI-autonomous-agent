@@ -93,7 +93,7 @@ class WebpageExtractorTool(BaseTool):
 
         try:
             async with httpx.AsyncClient(
-                timeout=self.settings.HTTP_TIMEOUT_SECONDS,
+                timeout=min(self.settings.HTTP_TIMEOUT_SECONDS, 6.0),
                 follow_redirects=True,
                 headers=headers,
                 max_redirects=5

@@ -94,29 +94,20 @@ class WebSearchTool(BaseTool):
         except Exception as e:
             logger.debug(f"DDG HTML search notice: {e}")
 
-        # 2. Secondary: GitHub Technical Repositories API
+        # 2. Secondary/Tertiary/Quaternary: GitHub, ArXiv, and Wikipedia concurrently
         if len(combined_results) < limit:
-            try:
-                gh_results = await self._run_github_search(cleaned_query, limit - len(combined_results))
-                add_unique(gh_results)
-            except Exception as e:
-                logger.debug(f"GitHub search notice: {e}")
-
-        # 3. Tertiary: ArXiv Academic Research Papers API
-        if len(combined_results) < limit:
-            try:
-                arxiv_results = await self._run_arxiv_search(cleaned_query, limit - len(combined_results))
-                add_unique(arxiv_results)
-            except Exception as e:
-                logger.debug(f"ArXiv search notice: {e}")
-
-        # 4. Quaternary: Wikipedia Technical Search API
-        if len(combined_results) < limit:
-            try:
-                wiki_results = await self._run_wikipedia_search(cleaned_query, limit - len(combined_results))
-                add_unique(wiki_results)
-            except Exception as e:
-                logger.debug(f"Wikipedia search notice: {e}")
+            remaining = limit - len(combined_results)
+            fallback_tasks = [
+                self._run_github_search(cleaned_query, remaining),
+                self._run_arxiv_search(cleaned_query, remaining),
+                self._run_wikipedia_search(cleaned_query, remaining),
+            ]
+            fallback_results = await asyncio.gather(*fallback_tasks, return_exceptions=True)
+            for provider_name, res in zip(("GitHub", "ArXiv", "Wikipedia"), fallback_results):
+                if isinstance(res, Exception):
+                    logger.debug(f"{provider_name} search notice: {res}")
+                elif isinstance(res, list):
+                    add_unique(res)
 
         if combined_results:
             logger.info(f"Search successful ({len(combined_results)} verified results for '{cleaned_query}').")
@@ -145,7 +136,7 @@ class WebSearchTool(BaseTool):
             "Accept-Language": "en-US,en;q=0.5",
         }
 
-        async with httpx.AsyncClient(timeout=1.5) as client:
+        async with httpx.AsyncClient(timeout=2.5) as client:
             response = await client.post(url, data=data, headers=headers)
             if response.status_code != 200:
                 return []
@@ -235,7 +226,7 @@ class WebSearchTool(BaseTool):
         }
         headers = {"User-Agent": WIKI_USER_AGENT}
 
-        async with httpx.AsyncClient(timeout=self.settings.HTTP_TIMEOUT_SECONDS) as client:
+        async with httpx.AsyncClient(timeout=min(self.settings.HTTP_TIMEOUT_SECONDS, 4.0)) as client:
             response = await client.get(endpoint, params=params, headers=headers)
             if response.status_code != 200:
                 return []
@@ -290,7 +281,7 @@ class WebSearchTool(BaseTool):
             "Accept": "application/vnd.github.v3+json"
         }
 
-        async with httpx.AsyncClient(timeout=self.settings.HTTP_TIMEOUT_SECONDS) as client:
+        async with httpx.AsyncClient(timeout=min(self.settings.HTTP_TIMEOUT_SECONDS, 4.0)) as client:
             response = await client.get(endpoint, params=params, headers=headers)
             if response.status_code != 200:
                 return []
@@ -319,7 +310,7 @@ class WebSearchTool(BaseTool):
         params = {"search_query": search_query, "max_results": max_results, "sortBy": "relevance"}
         headers = {"User-Agent": "PredixionResearchBot/1.0"}
 
-        async with httpx.AsyncClient(timeout=self.settings.HTTP_TIMEOUT_SECONDS) as client:
+        async with httpx.AsyncClient(timeout=min(self.settings.HTTP_TIMEOUT_SECONDS, 4.0)) as client:
             response = await client.get(endpoint, params=params, headers=headers)
             if response.status_code != 200:
                 return []

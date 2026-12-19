@@ -63,7 +63,7 @@ class OpenAIClient(BaseLLMClient):
         if self._client is None:
             self._client = AsyncOpenAI(
                 api_key=self._api_key,
-                timeout=self.settings.HTTP_TIMEOUT_SECONDS
+                timeout=max(self.settings.HTTP_TIMEOUT_SECONDS, 30.0)
             )
         return self._client
 
@@ -223,8 +223,6 @@ class OpenAIClient(BaseLLMClient):
                 self._retries_count += 1
                 wait_time = self.settings.BACKOFF_FACTOR ** attempt
                 logger.warning(f"OpenAI API timeout on model '{target_model}'. Retrying in {wait_time:.1f}s.")
-                await asyncio.sleep(wait_time)
-                last_exception = e
                 await asyncio.sleep(wait_time)
                 last_exception = e
 

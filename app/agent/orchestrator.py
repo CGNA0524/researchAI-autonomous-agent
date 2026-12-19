@@ -44,6 +44,28 @@ class AgentOrchestrator:
         self.filter = InformationFilter()
         self.synthesizer = AnswerSynthesizer(self.llm)
 
+    async def _run_search_batch(self, queries: List[str], search_limit: int) -> List[Dict[str, Any]]:
+        """Executes multiple web search queries concurrently and returns aggregated results."""
+        if not queries:
+            return []
+        t0 = time.time()
+        tasks = [
+            self.tools.execute("web_search", query=query, max_results=search_limit)
+            for query in queries
+        ]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        aggregated: List[Dict[str, Any]] = []
+        for query, res in zip(queries, results):
+            if isinstance(res, Exception):
+                logger.warning(f"Search query '{query}' raised exception: {res}")
+            elif isinstance(res, dict) and res.get("success"):
+                items = res.get("results", [])
+                aggregated.extend(items)
+            elif isinstance(res, dict):
+                logger.warning(f"Search query '{query}' failed: {res.get('error')}")
+        logger.debug(f"Completed {len(queries)} concurrent searches in {(time.time() - t0) * 1000:.1f}ms")
+        return aggregated
+
     async def run(
         self,
         user_question: str,
@@ -113,19 +135,8 @@ class AgentOrchestrator:
 
             search_queries_used.extend(round_1_queries)
 
-            logger.info(f"Executing Round 1 web searches for {len(round_1_queries)} queries...")
-            for query in round_1_queries:
-                t0 = time.time()
-                res = await self.tools.execute("web_search", query=query, max_results=search_limit)
-                dur = (time.time() - t0) * 1000
-
-                if res.get("success"):
-                    items = res.get("results", [])
-                    raw_search_results.extend(items)
-                    logger.debug(f"Search query '{query}' yielded {len(items)} results in {dur:.1f}ms")
-                else:
-                    logger.warning(f"Search query '{query}' failed: {res.get('error')}")
-                await asyncio.sleep(0.2)
+            logger.info(f"Executing Round 1 web searches for {len(round_1_queries)} queries concurrently...")
+            raw_search_results.extend(await self._run_search_batch(round_1_queries, search_limit))
 
         # ----------------------------------------------------------------------
         # Phase 3: Authority Filtering and Deduplication
@@ -227,7 +238,7 @@ class AgentOrchestrator:
             target_second_hop_queries = EvidenceCoverageValidator.generate_second_hop_queries(
                 missing_pairs=coverage_report.missing_pairs,
                 existing_queries=search_queries_used,
-                max_queries=max(2, min(4, len(coverage_report.missing_entities) + 1)),
+                max_queries=min(3, max(2, len(coverage_report.missing_entities) + 1)),
                 missing_entities=coverage_report.missing_entities,
                 user_question=user_question,
             )
@@ -236,14 +247,9 @@ class AgentOrchestrator:
                 retrieval_rounds = 2
                 round_2_queries = target_second_hop_queries
                 search_queries_used.extend(round_2_queries)
-                logger.info(f"Triggering Second-Hop Retrieval for {len(round_2_queries)} missing evidence queries: {round_2_queries}")
+                logger.info(f"Triggering Second-Hop Retrieval for {len(round_2_queries)} missing evidence queries concurrently: {round_2_queries}")
 
-                round_2_raw_results: List[Dict[str, Any]] = []
-                for query in round_2_queries:
-                    res = await self.tools.execute("web_search", query=query, max_results=search_limit)
-                    if res.get("success"):
-                        round_2_raw_results.extend(res.get("results", []))
-                    await asyncio.sleep(0.2)
+                round_2_raw_results = await self._run_search_batch(round_2_queries, search_limit)
 
                 if round_2_raw_results:
                     raw_search_results.extend(round_2_raw_results)
